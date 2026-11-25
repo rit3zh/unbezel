@@ -87,6 +87,13 @@ function source(start: StartEvent): string[] {
 }
 
 function frame(info: DetectedEvent): string[] {
+  if (info.device) {
+    return [
+      detail("device", `${size(info.device)} ${style.dim(`at ${info.device.x}, ${info.device.y}`)}`),
+      detail("screen", `${size(info.screen)} ${style.dim("· kept with bezel and island")}`),
+      detail("outside", style.green("transparent")),
+    ];
+  }
   const island = info.island
     ? `${size(info.island)} ${style.dim("·")} ${info.keepIsland ? style.yellow("kept") : style.green("removed")}`
     : style.dim("none found");
@@ -175,11 +182,13 @@ function help(): string[] {
     "",
     `${indent}${heading("OPTIONS")}`,
     `${indent}  ${"--keep-island".padEnd(16)}${style.dim("leave the Dynamic Island in place")}`,
+    `${indent}  ${"--device".padEnd(16)}${style.dim("keep the whole phone with its bezel, transparent outside (.mov)")}`,
     `${indent}  ${"-h, --help".padEnd(16)}${style.dim("show this help")}`,
     "",
     `${indent}${heading("EXAMPLES")}`,
     `${indent}  ${command("bun run unbezel")} demo-with-frame.mp4      ${style.dim("→ demo.mp4")}`,
     `${indent}  ${command("bun run unbezel")} clip.mov out.mp4 --keep-island`,
+    `${indent}  ${command("bun run unbezel")} demo.mp4 --device          ${style.dim("→ demo-device.mov")}`,
     "",
   ];
 }
