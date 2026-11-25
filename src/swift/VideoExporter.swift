@@ -12,9 +12,29 @@ struct VideoExporter {
   let asset: AVAsset
   let videoTrack: AVAssetTrack
   let audioTrack: AVAssetTrack?
-  let screen: Rect
+  /// Region of the source copied into the output.
+  let crop: Rect
   let renderers: [PatchRenderer]
+  /// Per-pixel opacity for `crop`. When set, the output is HEVC with alpha (.mov).
+  let alpha: [UInt8]?
   let onFrame: (Int) -> Void
+
+  /// Pixels that are not fully opaque, so frames only touch the device outline.
+  private let translucent: [(index: Int, alpha: UInt8)]
+
+  init(
+    asset: AVAsset, videoTrack: AVAssetTrack, audioTrack: AVAssetTrack?, crop: Rect,
+    renderers: [PatchRenderer], alpha: [UInt8]? = nil, onFrame: @escaping (Int) -> Void
+  ) {
+    self.asset = asset
+    self.videoTrack = videoTrack
+    self.audioTrack = audioTrack
+    self.crop = crop
+    self.renderers = renderers
+    self.alpha = alpha
+    self.onFrame = onFrame
+    translucent = alpha.map { alpha in alpha.indices.filter { alpha[$0] < 255 }.map { ($0, alpha[$0]) } } ?? []
+  }
 
   func export(to outputURL: URL) throws -> Int {
     let reader = try AVAssetReader(asset: asset)
@@ -28,12 +48,13 @@ struct VideoExporter {
     if let audioOutput { reader.add(audioOutput) }
 
     try? FileManager.default.removeItem(at: outputURL)
-    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+    let fileType: AVFileType = outputURL.pathExtension.lowercased() == "mov" ? .mov : .mp4
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType)
     let videoInput = makeVideoInput()
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: [
       kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-      kCVPixelBufferWidthKey as String: screen.w,
-      kCVPixelBufferHeightKey as String: screen.h,
+      kCVPixelBufferWidthKey as String: crop.w,
+      kCVPixelBufferHeightKey as String: crop.h,
     ])
     writer.add(videoInput)
     let audioInput = makeAudioInput()
@@ -59,6 +80,9 @@ struct VideoExporter {
         guard let output else { fail("Could not allocate an output frame") }
 
         renderFrame(from: source, into: output)
+        if alpha != nil {
+          CVBufferSetAttachment(output, kCVImageBufferAlphaChannelModeKey, kCVImageBufferAlphaChannelMode_PremultipliedAlpha, .shouldPropagate)
+        }
         adaptor.append(output, withPresentationTime: CMSampleBufferGetPresentationTimeStamp(sample))
         frames += 1
         onFrame(frames)
@@ -102,31 +126,38 @@ struct VideoExporter {
     let dst = CVPixelBufferGetBaseAddress(output)!.assumingMemoryBound(to: UInt8.self)
     let srcStride = CVPixelBufferGetBytesPerRow(source)
     let dstStride = CVPixelBufferGetBytesPerRow(output)
-    for y in 0..<screen.h {
-      (dst + y * dstStride).update(from: src + (screen.y + y) * srcStride + screen.x * 4, count: screen.w * 4)
+    for y in 0..<crop.h {
+      (dst + y * dstStride).update(from: src + (crop.y + y) * srcStride + crop.x * 4, count: crop.w * 4)
     }
     for renderer in renderers { renderer.render(dst, stride: dstStride) }
+    for (index, a) in translucent {
+      let px = dst + (index / crop.w) * dstStride + (index % crop.w) * 4
+      for c in 0..<3 { px[c] = UInt8((Int(px[c]) * Int(a) + 127) / 255) }
+      px[3] = a
+    }
   }
 
   private func makeVideoInput() -> AVAssetWriterInput {
     let sourceArea = videoTrack.naturalSize.width * videoTrack.naturalSize.height
-    let bitrate = Double(videoTrack.estimatedDataRate) * Double(screen.w * screen.h) / Double(sourceArea) * 1.1
+    let bitrate = Double(videoTrack.estimatedDataRate) * Double(crop.w * crop.h) / Double(sourceArea) * 1.1
+
+    var compression: [String: Any] = [
+      AVVideoAverageBitRateKey: Int(bitrate),
+      AVVideoExpectedSourceFrameRateKey: videoTrack.nominalFrameRate,
+      AVVideoAllowFrameReorderingKey: true,
+    ]
+    if alpha == nil { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
 
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-      AVVideoCodecKey: AVVideoCodecType.h264,
-      AVVideoWidthKey: screen.w,
-      AVVideoHeightKey: screen.h,
+      AVVideoCodecKey: alpha == nil ? AVVideoCodecType.h264 : AVVideoCodecType.hevcWithAlpha,
+      AVVideoWidthKey: crop.w,
+      AVVideoHeightKey: crop.h,
       AVVideoColorPropertiesKey: [
         AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
       ],
-      AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: Int(bitrate),
-        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-        AVVideoExpectedSourceFrameRateKey: videoTrack.nominalFrameRate,
-        AVVideoAllowFrameReorderingKey: true,
-      ],
+      AVVideoCompressionPropertiesKey: compression,
     ])
     input.transform = videoTrack.preferredTransform
     input.expectsMediaDataInRealTime = false
