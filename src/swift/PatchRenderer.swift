@@ -13,6 +13,9 @@ final class PatchRenderer {
   private var filled: [UInt8]
   private var blurred: [UInt8]
   private var scratch: [UInt8]
+  /// Per frame: how much of the original to keep because content is drawn over the bezel.
+  private var keep: [UInt8]
+  private var keepScratch: [UInt8]
 
   init(_ patch: Patch) {
     self.patch = patch
@@ -21,12 +24,15 @@ final class PatchRenderer {
     filled = original
     blurred = original
     scratch = original
+    keep = [UInt8](repeating: 0, count: patch.rect.w * patch.rect.h)
+    keepScratch = keep
   }
 
   func render(_ frame: UnsafeMutablePointer<UInt8>, stride: Int) {
     copyIn(frame, stride: stride)
     fill()
     blur()
+    findOverlay()
     blend(into: frame, stride: stride)
   }
 
@@ -87,12 +93,45 @@ final class PatchRenderer {
     }
   }
 
+  /// Marks bezel pixels that are much brighter than the static bezel in this frame, so
+  /// something (an animated sticker, a toast) is drawn over the bezel and the original
+  /// pixel is the real content. The marks are grown over the anti-aliased screen edge and
+  /// softened, so the overlay crosses the edge without a seam.
+  private func findOverlay() {
+    guard !patch.reference.isEmpty else { return }
+    var any = false
+    for p in keep.indices {
+      let reference = Int(patch.reference[p])
+      let i = p * 4
+      let luma = (Int(original[i + 2]) * 77 + Int(original[i + 1]) * 150 + Int(original[i]) * 29) >> 8
+      let foreign = reference < Int(Bezel.darkThreshold) && luma > reference + Bezel.foreignDelta
+      keep[p] = foreign ? 255 : 0
+      any = any || foreign
+    }
+    guard any else { return }
+    let r = patch.rect
+    let grow = UInt(Corner.margin) * 2 + 3
+    keep.withUnsafeMutableBytes { keep in
+      keepScratch.withUnsafeMutableBytes { scratch in
+        var a = vImage_Buffer(data: keep.baseAddress, height: vImagePixelCount(r.h), width: vImagePixelCount(r.w), rowBytes: r.w)
+        var b = vImage_Buffer(data: scratch.baseAddress, height: vImagePixelCount(r.h), width: vImagePixelCount(r.w), rowBytes: r.w)
+        let flags = vImage_Flags(kvImageEdgeExtend)
+        // Opening: shrink first so stray pixels (corners differ by a pixel or two) vanish
+        // and only real overlays survive, then grow across the screen edge and soften.
+        vImageMin_Planar8(&a, &b, nil, 0, 0, 3, 3, flags)
+        vImageMax_Planar8(&b, &a, nil, 0, 0, grow, grow, flags)
+        vImageBoxConvolve_Planar8(&a, &b, nil, 0, 0, 5, 5, 0, flags)
+      }
+    }
+    swap(&keep, &keepScratch)
+  }
+
   private func blend(into frame: UnsafeMutablePointer<UInt8>, stride: Int) {
     let r = patch.rect
     for y in 0..<r.h {
       let row = frame + (r.y + y) * stride + r.x * 4
       for x in 0..<r.w {
-        let m = Int(patch.mask[y * r.w + x])
+        let m = Int(patch.mask[y * r.w + x]) * (255 - Int(keep[y * r.w + x])) / 255
         guard m > 0 else { continue }
         let i = (y * r.w + x) * 4
         for c in 0..<3 {
