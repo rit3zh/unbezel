@@ -17,6 +17,8 @@ type DetectedEvent = {
   radius: number;
   island: Rect | null;
   keepIsland: boolean;
+  device: Rect | null;
+  output: Rect;
   frames: number;
 };
 
