@@ -7,8 +7,10 @@
 
 func detectFrame(_ brightness: [UInt8], width: Int, height: Int) -> FrameInfo {
   let at = { (x: Int, y: Int) in brightness[y * width + x] }
-  let rows = [0.4, 0.5, 0.6].map { Int(Double(height) * $0) }
-  let cols = [0.3, 0.7].map { Int(Double(width) * $0) }
+  // Many scan lines so the median survives content that briefly overlaps the bezel
+  // (e.g. a sticker animating across it). Columns stay clear of the rounded corners.
+  let rows = stride(from: 0.30, through: 0.70, by: 0.05).map { Int(Double(height) * $0) }
+  let cols = stride(from: 0.25, through: 0.75, by: 0.05).map { Int(Double(width) * $0) }
   let left = medianEdge(rows.map { y in innerEdge(width) { at($0, y) } })
   let right = width - 1 - medianEdge(rows.map { y in innerEdge(width) { at(width - 1 - $0, y) } })
   let top = medianEdge(cols.map { x in innerEdge(height) { at(x, $0) } })
