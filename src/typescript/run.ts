@@ -58,7 +58,7 @@ async function runBinary(args: string[], terminal: Terminal): Promise<number> {
         terminal.print(
           view.done(`Analyzed ${start ? view.inputName(start) : "video"}`, performance.now() - phaseAt),
           ...(start ? view.source(start) : []),
-          view.done("Detected device frame"),
+          view.done(event.device ? "Detected device outline" : "Detected device frame"),
           ...view.frame(event),
         );
         phaseAt = performance.now();
@@ -85,7 +85,7 @@ async function runBinary(args: string[], terminal: Terminal): Promise<number> {
       ...view.summary({
         output: saved.output,
         bytes: Bun.file(saved.output).size,
-        screen: detected.screen,
+        screen: detected.output,
         frames: saved.frames,
         duration: start?.duration ?? 0,
         ms: performance.now() - startedAt,
